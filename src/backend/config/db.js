@@ -140,12 +140,17 @@ async function initDatabase() {
   const existingApps = await db.query('SELECT id FROM applications LIMIT 1');
   if (existingApps.rows.length === 0) {
     const sampleApps = [
-      ['auth-service', 'OAuth2 & JWT authentication microservice', 'production', 'v2.4.1', 'healthy'],
-      ['billing-api', 'Subscription & invoice processing service', 'staging', 'v1.9.0', 'healthy'],
-      ['analytics-worker', 'Real-time event stream aggregator', 'development', 'v0.8.3', 'degraded'],
+      ['auth-service', 'OAuth2 & JWT authentication microservice', 'production', 'v2.4.1', 'healthy', 3850],
+      ['api-gateway', 'Edge routing, rate limiting & TLS termination proxy', 'production', 'v3.1.0', 'healthy', 4120],
+      ['payment-engine', 'Checkout, ledger & payment webhook processor', 'production', 'v2.0.4', 'healthy', 4650],
+      ['billing-api', 'Subscription & invoice processing service', 'staging', 'v1.9.0', 'healthy', 3920],
+      ['notification-hub', 'Multi-channel email, SMS & push dispatcher', 'staging', 'v1.4.2', 'healthy', 3480],
+      ['search-indexer', 'Full-text & semantic catalog indexing pipeline', 'staging', 'v1.1.5', 'degraded', 2890],
+      ['analytics-worker', 'Real-time clickstream & telemetry aggregator', 'development', 'v0.8.3', 'degraded', 2410],
+      ['ml-recommender', 'Personalized ranking & feature inference API', 'development', 'v0.5.0', 'healthy', 4980],
     ];
 
-    for (const [name, description, environment, version, status] of sampleApps) {
+    for (const [name, description, environment, version, status, durationMs] of sampleApps) {
       const appRes = await db.query(
         `INSERT INTO applications (name, description, environment, version, status, owner_id, last_deployed_at)
          VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP) RETURNING id`,
@@ -154,27 +159,44 @@ async function initDatabase() {
       const appId = appRes.rows[0].id;
 
       // Seed initial metrics
+      const cpu = status === 'healthy' ? (Math.random() * 28 + 14).toFixed(2) : (Math.random() * 18 + 72).toFixed(2);
+      const mem = status === 'healthy' ? (Math.random() * 32 + 24).toFixed(2) : (Math.random() * 15 + 78).toFixed(2);
       await db.query(
         `INSERT INTO application_metrics (application_id, cpu_usage, memory_usage, uptime_percent, health_status, is_simulated)
          VALUES ($1, $2, $3, $4, $5, TRUE)`,
-        [appId, (Math.random() * 35 + 15).toFixed(2), (Math.random() * 40 + 25).toFixed(2), status === 'healthy' ? 99.95 : 97.40, status]
+        [appId, cpu, mem, status === 'healthy' ? 99.95 : 96.80, status]
       );
 
-      // Seed an initial deployment record
+      // Seed an earlier successful deployment for production apps so rollback has immediate history
+      if (environment === 'production') {
+        const prevVer = version.replace(/\d+$/, (n) => Math.max(0, Number(n) - 1));
+        const prevDepRes = await db.query(
+          `INSERT INTO deployments (application_id, version, environment, status, triggered_by, simulate_failure, duration_ms, started_at, completed_at)
+           VALUES ($1, $2, $3, 'success', 'admin', FALSE, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id`,
+          [appId, prevVer, environment, durationMs - 200]
+        );
+        await db.query(
+          `INSERT INTO deployment_logs (deployment_id, application_id, level, stage_name, message)
+           VALUES ($1, $2, 'INFO', 'Health Check', $3)`,
+          [prevDepRes.rows[0].id, appId, `Previous release ${name} (${prevVer}) verified healthy.`]
+        );
+      }
+
+      // Seed current deployment record
       const depRes = await db.query(
         `INSERT INTO deployments (application_id, version, environment, status, triggered_by, simulate_failure, duration_ms, started_at, completed_at)
          VALUES ($1, $2, $3, $4, $5, FALSE, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id`,
-        [appId, version, environment, status === 'healthy' ? 'success' : 'failed', 'admin', 4200]
+        [appId, version, environment, status === 'healthy' ? 'success' : 'failed', 'admin', durationMs]
       );
       const depId = depRes.rows[0].id;
 
       const stages = ['Source Code', 'Build', 'Automated Testing', 'Artifact Creation', 'Deployment', 'Health Check'];
       for (let i = 0; i < stages.length; i++) {
-        const stageStatus = status === 'healthy' ? 'success' : (i < 2 ? 'success' : i === 2 ? 'failed' : 'pending');
+        const stageStatus = status === 'healthy' ? 'success' : (i < 2 ? 'success' : i === 2 ? 'failed' : 'skipped');
         await db.query(
           `INSERT INTO pipeline_stages (deployment_id, stage_order, stage_name, status, duration_ms, error_message, started_at, completed_at)
            VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-          [depId, i + 1, stages[i], stageStatus, 650, stageStatus === 'failed' ? 'AssertionError: Expected status 200 but received 503' : null]
+          [depId, i + 1, stages[i], stageStatus, stageStatus === 'skipped' ? 0 : 650, stageStatus === 'failed' ? 'AssertionError: Expected status 200 but received 503' : null]
         );
       }
 
