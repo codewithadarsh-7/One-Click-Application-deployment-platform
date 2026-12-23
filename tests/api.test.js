@@ -4,6 +4,7 @@ const { initDatabase } = require('../src/backend/config/db');
 
 let authToken;
 let createdAppId;
+let successfulDeploymentId;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
@@ -36,7 +37,7 @@ describe('LaunchPad REST API Tests', () => {
       .send({
         name: 'test-microservice',
         description: 'Automated test service',
-        environment: 'staging',
+        environment: 'development',
         version: 'v1.0.0',
       });
 
@@ -46,39 +47,84 @@ describe('LaunchPad REST API Tests', () => {
     createdAppId = res.body.application.id;
   });
 
-  test('4. POST /api/deployments triggers controlled 6-stage pipeline', async () => {
+  test('4. POST /api/deployments triggers controlled 6-stage pipeline and succeeds', async () => {
     const res = await request(app)
       .post('/api/deployments')
       .set('Authorization', `Bearer ${authToken}`)
       .send({
         applicationId: createdAppId,
         version: 'v1.0.1',
-        environment: 'staging',
+        environment: 'development',
         simulateFailure: false,
       });
 
     expect(res.statusCode).toBe(201);
     expect(res.body.deployment).toBeDefined();
     expect(res.body.stages).toHaveLength(6);
+    successfulDeploymentId = res.body.deployment.id;
 
-    // Wait briefly for async pipeline stages to complete in test mode
     await new Promise((r) => setTimeout(r, 250));
     const detail = await request(app)
-      .get(`/api/deployments/${res.body.deployment.id}`)
+      .get(`/api/deployments/${successfulDeploymentId}`)
       .set('Authorization', `Bearer ${authToken}`);
 
     expect(detail.statusCode).toBe(200);
     expect(detail.body.deployment.status).toBe('success');
   });
 
-  test('5. GET /api/analytics returns accurate summary metrics', async () => {
+  test('5. POST /api/deployments with simulateFailure fails at Automated Testing and skips downstream stages', async () => {
     const res = await request(app)
-      .get('/api/analytics')
+      .post('/api/deployments')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({
+        applicationId: createdAppId,
+        version: 'v1.0.2-bad',
+        environment: 'staging',
+        simulateFailure: true,
+      });
+
+    expect(res.statusCode).toBe(201);
+    await new Promise((r) => setTimeout(r, 250));
+
+    const detail = await request(app)
+      .get(`/api/deployments/${res.body.deployment.id}`)
       .set('Authorization', `Bearer ${authToken}`);
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body.summary).toBeDefined();
-    expect(res.body.summary.totalApps).toBeGreaterThanOrEqual(4);
-    expect(res.body.summary.totalDeployments).toBeGreaterThanOrEqual(1);
+    expect(detail.statusCode).toBe(200);
+    expect(detail.body.deployment.status).toBe('failed');
+    const testStage = detail.body.stages.find((s) => s.stage_name === 'Automated Testing');
+    const healthStage = detail.body.stages.find((s) => s.stage_name === 'Health Check');
+    expect(testStage.status).toBe('failed');
+    expect(healthStage.status).toBe('skipped');
+  });
+
+  test('6. POST /api/rollbacks safely reverts application to previous successful deployment', async () => {
+    const res = await request(app)
+      .post('/api/rollbacks')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({
+        applicationId: createdAppId,
+        targetDeploymentId: successfulDeploymentId,
+      });
+
+    expect(res.statusCode).toBe(201);
+    expect(res.body.rollback.to_version).toBe('v1.0.1');
+  });
+
+  test('7. GET /api/monitoring and GET /api/analytics return telemetry and charts data', async () => {
+    const mon = await request(app)
+      .get('/api/monitoring')
+      .set('Authorization', `Bearer ${authToken}`);
+    expect(mon.statusCode).toBe(200);
+    expect(Array.isArray(mon.body.services)).toBe(true);
+    expect(Array.isArray(mon.body.telemetryHistory)).toBe(true);
+
+    const ana = await request(app)
+      .get('/api/analytics')
+      .set('Authorization', `Bearer ${authToken}`);
+    expect(ana.statusCode).toBe(200);
+    expect(ana.body.summary.totalApps).toBeGreaterThanOrEqual(4);
+    expect(ana.body.envBreakdown).toBeDefined();
+    expect(Array.isArray(ana.body.durationTrend)).toBe(true);
   });
 });

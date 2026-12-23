@@ -82,6 +82,12 @@ async function runPipelineWorkflow(deploymentId, application, version, environme
            WHERE id = $3`,
           [durationMs, errMsg, stage.id]
         );
+        await query(
+          `UPDATE pipeline_stages
+           SET status = 'skipped'
+           WHERE deployment_id = $1 AND stage_order > $2`,
+          [deploymentId, stage.stage_order]
+        );
         await addLog(deploymentId, application.id, 'ERROR', stage.stage_name, errMsg);
         await addLog(
           deploymentId,

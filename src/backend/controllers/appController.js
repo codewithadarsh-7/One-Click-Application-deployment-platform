@@ -1,4 +1,5 @@
 const { query } = require('../config/db');
+const { triggerDeployment } = require('../services/pipelineService');
 
 const VALID_ENVIRONMENTS = ['development', 'staging', 'production'];
 
@@ -103,10 +104,44 @@ async function deleteApplication(req, res, next) {
   }
 }
 
+async function promoteApplication(req, res, next) {
+  try {
+    const { id } = req.params;
+    const { targetEnvironment } = req.body;
+    const env = (targetEnvironment || '').toLowerCase();
+    if (!VALID_ENVIRONMENTS.includes(env)) {
+      return res.status(400).json({ error: `targetEnvironment must be one of: ${VALID_ENVIRONMENTS.join(', ')}` });
+    }
+
+    const existing = await query('SELECT * FROM applications WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: 'Application not found.' });
+    }
+
+    const app = existing.rows[0];
+    const triggeredBy = req.user ? req.user.username : 'system';
+    const result = await triggerDeployment({
+      applicationId: app.id,
+      version: app.version,
+      environment: env,
+      triggeredBy,
+      simulateFailure: false,
+    });
+
+    return res.status(201).json({
+      message: `Promoting ${app.name} (${app.version}) to ${env}`,
+      ...result,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   listApplications,
   getApplication,
   createApplication,
   updateApplication,
   deleteApplication,
+  promoteApplication,
 };

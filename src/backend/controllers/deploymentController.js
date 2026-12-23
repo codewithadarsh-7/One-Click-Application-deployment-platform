@@ -3,7 +3,7 @@ const { triggerDeployment } = require('../services/pipelineService');
 
 async function listDeployments(req, res, next) {
   try {
-    const { status, environment, application_id: applicationId, search } = req.query;
+    const { status, environment, application_id: applicationId, search, sort } = req.query;
     const conditions = [];
     const params = [];
 
@@ -24,13 +24,21 @@ async function listDeployments(req, res, next) {
       conditions.push(`(LOWER(a.name) LIKE $${params.length} OR LOWER(d.version) LIKE $${params.length})`);
     }
 
+    const orderMap = {
+      oldest: 'd.id ASC',
+      duration_desc: 'd.duration_ms DESC',
+      duration_asc: 'd.duration_ms ASC',
+      newest: 'd.id DESC',
+    };
+    const orderBy = orderMap[sort] || 'd.id DESC';
+
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const sql = `
       SELECT d.*, a.name AS application_name
       FROM deployments d
       JOIN applications a ON a.id = d.application_id
       ${whereClause}
-      ORDER BY d.id DESC
+      ORDER BY ${orderBy}
     `;
 
     const result = await query(sql, params);

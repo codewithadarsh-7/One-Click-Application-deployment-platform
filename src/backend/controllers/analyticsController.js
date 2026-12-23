@@ -4,7 +4,7 @@ async function getAnalytics(req, res, next) {
   try {
     const appsRes = await query('SELECT id, name, status, environment FROM applications');
     const depsRes = await query(
-      `SELECT d.id, d.application_id, d.status, d.environment, d.duration_ms, d.started_at, a.name AS application_name
+      `SELECT d.id, d.application_id, d.version, d.status, d.environment, d.duration_ms, d.started_at, a.name AS application_name
        FROM deployments d
        JOIN applications a ON a.id = d.application_id
        ORDER BY d.id DESC`
@@ -23,6 +23,12 @@ async function getAnalytics(req, res, next) {
     const successRate =
       totalDeployments > 0 ? Number(((successfulDeployments / totalDeployments) * 100).toFixed(1)) : 100;
 
+    const completedWithDuration = deployments.filter((d) => d.duration_ms > 0);
+    const avgDurationMs =
+      completedWithDuration.length > 0
+        ? Math.round(completedWithDuration.reduce((sum, d) => sum + Number(d.duration_ms), 0) / completedWithDuration.length)
+        : 0;
+
     // App-wise deployment counts
     const appCountsMap = {};
     for (const app of applications) {
@@ -37,7 +43,24 @@ async function getAnalytics(req, res, next) {
       if (dep.status === 'failed') appCountsMap[dep.application_name].failed += 1;
     }
 
-    // Recent activity (last 8 deployments)
+    // Environment breakdown
+    const envBreakdown = { development: 0, staging: 0, production: 0 };
+    for (const dep of deployments) {
+      const env = (dep.environment || 'development').toLowerCase();
+      envBreakdown[env] = (envBreakdown[env] || 0) + 1;
+    }
+
+    // Duration trend (chronological last 10 deployments)
+    const durationTrend = deployments
+      .slice(0, 10)
+      .reverse()
+      .map((d) => ({
+        id: d.id,
+        label: `#${d.id} (${d.application_name})`,
+        duration_ms: Number(d.duration_ms || 0),
+        status: d.status,
+      }));
+
     const recentActivity = deployments.slice(0, 8);
 
     return res.json({
@@ -49,8 +72,11 @@ async function getAnalytics(req, res, next) {
         failedDeployments,
         runningDeployments,
         successRate,
+        avgDurationMs,
       },
       appWise: Object.values(appCountsMap),
+      envBreakdown,
+      durationTrend,
       statusDistribution: {
         success: successfulDeployments,
         failed: failedDeployments,
